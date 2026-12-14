@@ -18,9 +18,9 @@ On an 8 GB laptop GPU, we ran **8.25 GiB of FP32 weights** with a **1 GiB device
 
 ## Install
 
-Linux · Python 3.10–3.13 · PyTorch 2.4+ · [CI](https://github.com/alhussein-jamil/TensorTorrent/actions/workflows/ci.yml) · [PyPI](https://pypi.org/project/tensortorrent/)
+Linux · macOS (CPU development) · Python 3.10–3.13 · PyTorch 2.4+ · [CI](https://github.com/alhussein-jamil/TensorTorrent/actions/workflows/ci.yml) · [PyPI](https://pypi.org/project/tensortorrent/)
 
-Install PyTorch for your accelerator first. For the published release, run `python -m pip install tensortorrent`. For the streaming and tracing examples below, use this checkout with [Rust and uv installed](docs/getting-started/installation.md).
+Install PyTorch for your accelerator first. For the published release, run `python -m pip install tensortorrent`. To build from source, start with [Rust and uv installed](docs/getting-started/installation.md).
 
 ```bash
 git clone https://github.com/alhussein-jamil/TensorTorrent.git
