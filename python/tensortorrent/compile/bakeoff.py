@@ -411,7 +411,7 @@ def choose_fusion_candidate(
     """
     dataflow_enabled = concurrent_dataflow_s * 1.02 <= concurrent_schedule_s
     concurrent_s = concurrent_dataflow_s if dataflow_enabled else concurrent_schedule_s
-    fuse_margin = 1.10 if hetero_plan else 1.02
+    fuse_margin = 1.10 if hetero_plan else 1.0
     prefer_fused = fused_s * fuse_margin <= concurrent_s
     if (
         prefer_fused

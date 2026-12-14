@@ -403,7 +403,7 @@ def compile_exported_program(
                     "speedup": fused_s / concurrent_s if concurrent_s > 0 else 0.0,
                     "measured": True,
                     "intraop_threads": 0 if prefer_fused else int(decision.get("intraop_threads", 0)),
-                    "reason": "full fused-vs-concurrent executor benchmark",
+                    "reason": f"{decision['reason']}; {compare_note}",
                     "dataflow_direct_path": False if prefer_fused else dataflow_enabled,
                 }
                 if prefer_fused:

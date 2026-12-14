@@ -65,6 +65,17 @@ def test_executor_timing_closes_probe_resources(monkeypatch: Any) -> None:
     assert lifecycle[-2:] == ["executor-closed", "store-closed"]
 
 
+def test_single_device_requires_measured_concurrency_win() -> None:
+    for schedule_s, expected_fused in [(0.00401, True), (0.004, True), (0.00399, False)]:
+        prefer_fused, _, _, _ = pipeline._choose_fusion_candidate(
+            fused_s=0.004,
+            concurrent_schedule_s=schedule_s,
+            concurrent_dataflow_s=float("inf"),
+            hetero_plan=False,
+        )
+        assert prefer_fused is expected_fused
+
+
 def test_hetero_near_tie_keeps_dataflow_when_schedule_is_slow() -> None:
     prefer_fused, dataflow_enabled, concurrent_s, fuse_margin = pipeline._choose_fusion_candidate(
         fused_s=0.0040,
