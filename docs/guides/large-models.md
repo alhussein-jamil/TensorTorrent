@@ -14,7 +14,7 @@ config = tt.CompileConfig(
 )
 ```
 
-Unset fields resolve from host/cgroup state. See [Resource budgets](../product/resource_budgets.md).
+Leave `ram_budget_bytes` unset when the model fits in RAM. To stream weights from disk, set it below the total state size and keep `allow_nvme_streaming=True`. The store also respects the host allowance after reserves. Allow additional memory for loading, export, activations and file caching. See [Resource budgets](../product/resource_budgets.md).
 
 ## Parameter streaming
 
@@ -34,7 +34,17 @@ Controls that matter:
 - `storage_io_workers`
 - `storage_queue_depth`
 
-Prefetch is part of schedule selection. Planner gives an analytical preference; DES evaluates a bounded set of variants (including `prefetch=0` for streaming). Deeper prefetch can hide I/O, but burns more staging memory.
+## Measure transfer overlap
+
+![Prefetch timeline for three regions](../figures/overlap.svg)
+
+The Rust simulator evaluates a bounded set of lookahead distances. Earlier reads and copies can hide latency but take space away from resident weights. Use `prefetch_distance=0` for a baseline.
+
+For latency optimization on CUDA or ROCm, adaptive compilation can time the simulated winner against a feasible alternative with the opposite prefetch policy. Inspect `compiled.profile().get("prefetch")` for median forward times in seconds. Disk-backed timing requires `profile_level="full"` because each trial can reread the entire model.
+
+For disk streaming, `compiled.profile().get("storage")` reports a warm read sample of up to 8 MiB from the largest packed tensor. The OS page cache may serve those reads. Measure cold startup separately.
+
+Pass `trace_path="forward.json"` to `tt.compile` to capture an extra inference forward. Inspect kernel and copy intervals in a Chrome trace viewer with CUDA profiling support. Keep traces private as they contain model metadata. Measure latency again without tracing.
 
 ## Activation spill
 
@@ -66,7 +76,7 @@ TensorTorrent creates request/session spill directories and cleans them on norma
 
 Pinned host staging is useful for accelerator transfers but consumes a constrained host resource. The DES finalist stage prefers the intended pinned path when feasible. If simulation rejects that path for host/pinned pressure and host-staged fallback is allowed, TensorTorrent evaluates a pageable recovery schedule.
 
-Resident beyond-VRAM plans pin the full parameter set only when it fits the discovered `pinned_host` allocatable pool. Overflow H2D still page-locks **per transferred tensor** (cached on the copy stream runtime) so a layer that fits the pool can DMA asynchronously even when the whole model does not.
+The parameter store can keep reusable weights pinned when the full set fits the discovered `pinned_host` pool. Otherwise the copy path can pin individual tensors as needed. Monitor host memory as well as device allocations when increasing lookahead.
 
 ## Linear sharding
 

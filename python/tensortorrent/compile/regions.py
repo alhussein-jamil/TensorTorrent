@@ -329,9 +329,9 @@ class RegionProgram:
                 name = str(ref)
                 consumers[name] = consumers.get(name, 0) + 1
         remaining = dict(consumers)
-        live = 0
-        peak = 0
         sizes = {name: spec.nbytes for name, spec in self.values.items() if name not in self.state_bindings}
+        live = sum(sizes.get(name, 0) for name in self.user_inputs)
+        peak = live
         for region in self.regions:
             for name in region.outputs:
                 live += sizes.get(name, 0)

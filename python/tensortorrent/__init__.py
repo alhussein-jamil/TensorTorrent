@@ -62,12 +62,16 @@ def compile(
     devices: DeviceSelection | DeviceSelectionStr = DeviceSelection.AUTO,
     machine: Any | None = None,
     measurements: Any | None = None,
+    trace_path: str | Path | None = None,
     **kwargs: Any,
 ) -> CompiledModule:
     """Compile a PyTorch module into a machine-specialized ``torch.nn.Module``.
 
     ``example_inputs`` are the positional args the model is called with,
     optionally as ``(args, kwargs)``. Output matches eager PyTorch.
+
+    Set ``trace_path`` to export a Chrome trace of one extra inference
+    forward, including CUDA kernels and copies when supported by Kineto.
 
     Large models: prefer :func:`capture_module` + :func:`compile_exported` so
     the eager module can be freed between export and specialization.
@@ -76,7 +80,9 @@ def compile(
     (e.g. CPU + mock-accel in tests). ``measurements`` injects planner
     latencies for deterministic placement.
     """
-    return _compile(
+    if trace_path is not None and config is not None and config.allow_training:
+        raise ValueError("trace_path requires inference mode")
+    compiled = _compile(
         model,
         example_inputs,
         config=config,
@@ -85,6 +91,23 @@ def compile(
         measurements=measurements,
         **kwargs,
     )
+    if trace_path is not None:
+        import torch
+
+        from tensortorrent.frontend.export import _split_example_inputs
+
+        try:
+            args, named = _split_example_inputs(example_inputs)
+            activities = [torch.profiler.ProfilerActivity.CPU]
+            if any(p.backend_id == "cuda" for p in compiled.specialized.plan.placements):
+                activities.append(torch.profiler.ProfilerActivity.CUDA)
+            with torch.profiler.profile(activities=activities, record_shapes=True) as profiler:
+                compiled(*args, **named)
+            profiler.export_chrome_trace(str(trace_path))
+        except BaseException:
+            compiled.close()
+            raise
+    return compiled
 
 
 def compile_modules(

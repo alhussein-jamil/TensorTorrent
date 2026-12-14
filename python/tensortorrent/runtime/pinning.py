@@ -71,9 +71,8 @@ def pinned_host_allocatable_bytes(machine: object | None) -> int | None:
 def pin_for_dma(tensor: torch.Tensor) -> torch.Tensor:
     """Page-lock a host tensor for async H2D. No-op when already pinned or pin fails.
 
-    Overflow (beyond-VRAM) weights often exceed the full-model pinned pool, but a
-    single region's payload still fits. Callers must cache the returned tensor
-    when this runs on a hot path — each successful pin is a new storage.
+    Parameter stores own reusable pinned weights. Other sources can change
+    between transfers, so their pinned snapshots live only for one copy.
     """
     if tensor.device.type != "cpu" or tensor.is_pinned():
         return tensor

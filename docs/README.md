@@ -1,6 +1,8 @@
 # TensorTorrent documentation
 
-Compile first, then open architecture docs only when needed.
+[![TensorTorrent](figures/logo-banner.png)](../README.md)
+
+Start with the [runnable streaming example](../README.md#quick-start). For a model larger than GPU memory, [set budgets and measure transfer overlap](guides/large-models.md).
 
 [Install](getting-started/installation.md) · [Quickstart](getting-started/quickstart.md) · [Architecture](architecture/architecture.md) · [FAQ](reference/faq.md) · [README](../README.md)
 

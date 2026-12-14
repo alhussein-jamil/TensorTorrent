@@ -45,3 +45,18 @@ def test_partial_selection_leaves_stream_headroom_for_transfer_groups() -> None:
     # Must not keep the naive full 800B fill.
     assert resident < 800
     assert selected
+
+
+def test_double_buffer_leaves_space_for_two_largest_remaining_groups() -> None:
+    sizes = {f"w{i}": 100 for i in range(10)}
+    groups = [(key,) for key in sizes]
+    selected = select_persistent_parameter_ids(sizes, budget_bytes=800, transfer_groups=groups, double_buffer=True)
+    assert len(selected) == 6
+
+
+def test_beyond_vram_partition_reserves_two_transfer_slots() -> None:
+    config = CompileConfig(vram_budget_bytes=1000)
+    assert region_state_budget(config, None, parameter_bytes=2000) == 350
+    assert region_state_budget(config, None, parameter_bytes=500) == 700
+    config.prefetch_distance = 0
+    assert region_state_budget(config, None, parameter_bytes=2000) == 700

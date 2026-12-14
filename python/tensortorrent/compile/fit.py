@@ -8,12 +8,18 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 
+from tensortorrent.closed import InstructionKind
 from tensortorrent.config import CompileConfig
+from tensortorrent.ir.graph import OpCode
 from tensortorrent.ir.resource_graph import ResourceGraph
+
+if TYPE_CHECKING:
+    from tensortorrent.compile.regions import RegionProgram
+    from tensortorrent.runtime.schedule.types import ExecutableSchedule
 
 logger = logging.getLogger(__name__)
 
@@ -253,11 +259,77 @@ def should_hoist_resident_parameters(
     return int(state_bytes) <= max(1, int(budget))
 
 
+def transfer_activation_bytes(program: RegionProgram) -> int:
+    """Reserve both activation windows while an asynchronous release is pending."""
+    return 2 * program.estimate_peak_activation_bytes()
+
+
+def schedule_residency(
+    program: RegionProgram,
+    schedule: ExecutableSchedule,
+    config: CompileConfig,
+    machine: ResourceGraph | None,
+    *,
+    live: bool,
+) -> set[str] | None:
+    """Return persistent tensor IDs, or None when the complete model fits."""
+    if should_hoist_resident_parameters(
+        config,
+        state_bytes=program.total_state_bytes(),
+        machine=machine,
+        activation_bytes=program.estimate_peak_activation_bytes(),
+    ):
+        return None
+
+    sizes: dict[str, int] = {}
+    indices: set[int] = set()
+    groups: list[tuple[str, ...]] = []
+    overlap = False
+    for inst in schedule.instructions:
+        if inst.opcode != OpCode.TRANSFER or inst.attributes.get("kind") != InstructionKind.PARAMETER_HOST_TO_DEVICE:
+            continue
+        index = cuda_device_index_from_resource(str(inst.destination or ""))
+        if index is not None:
+            indices.add(index)
+        names = inst.outputs or inst.inputs
+        groups.append(names)
+        overlap |= bool(inst.attributes.get("double_buffer"))
+        # Sizing must never acquire pack data or duplicate weights during planning.
+        metadata = inst.attributes.get("tensor_nbytes") or {}
+        for name in names:
+            if name in sizes:
+                continue
+            spec = program.values.get(name)
+            nbytes = (spec.nbytes if spec else 0) or metadata.get(name, 0)
+            if not nbytes and len(names) == 1:
+                nbytes = inst.nbytes
+            if not nbytes and name in program.state_bindings:
+                nbytes = program.state_tensor(name).nbytes
+            if not nbytes:
+                # An unknown remainder cannot safely share the device with persistent weights.
+                return set()
+            sizes[name] = int(nbytes)
+    if not groups:
+        return set()
+
+    activation = transfer_activation_bytes(program)
+    if live:
+        budget = live_hoist_budget_bytes(
+            config, machine, device_indices=indices or None, synchronize=True, activation_bytes=activation
+        )
+    else:
+        budget = accelerator_hoist_budget_bytes(config, machine, activation_bytes=activation)
+    if budget is None:
+        return None
+    return select_persistent_parameter_ids(sizes, budget_bytes=budget, transfer_groups=groups, double_buffer=overlap)
+
+
 def select_persistent_parameter_ids(
     parameter_nbytes: dict[str, int],
     *,
     budget_bytes: int,
     transfer_groups: list[tuple[str, ...]] | None = None,
+    double_buffer: bool = False,
 ) -> set[str]:
     """Greedy largest-first selection of parameters that fit ``budget_bytes``.
 
@@ -295,10 +367,13 @@ def select_persistent_parameter_ids(
         room = int(budget_bytes) - resident
         if room < 0:
             return False
+        largest = 0
         for group in transfer_groups:
             rem = sum(sizes.get(str(n), 0) for n in group if str(n) not in sel)
-            if rem > room:
+            if rem + largest > room:
                 return False
+            if double_buffer:
+                largest = max(largest, rem)
         return True
 
     while selected and not _fits(selected):
@@ -331,6 +406,17 @@ def exported_parameter_bytes(exported: Any) -> int:
     return total
 
 
+def streaming_window_budget(config: CompileConfig) -> int | None:
+    """Bound the pack cache by both the caller's ceiling and the runtime host reserve."""
+    from tensortorrent.hardware.budget import resolve_host_memory_budget
+
+    budget = config.ram_budget_bytes
+    if budget is None:
+        return None
+    host = resolve_host_memory_budget(budget, reserve_bytes=config.host_memory_reserve_bytes)
+    return min(budget, host.allowed_bytes)
+
+
 def streaming_region_budget(
     config: CompileConfig,
     *,
@@ -348,6 +434,8 @@ def streaming_region_budget(
         return None
     if parameter_bytes is not None and parameter_bytes > 0 and parameter_bytes <= int(budget):
         return None
+    budget = streaming_window_budget(config)
+    assert budget is not None
     divisor = max(1, 1 + max(0, int(config.prefetch_distance)))
     return max(1, int(budget) // divisor)
 
@@ -359,11 +447,20 @@ def region_state_budget(
     parameter_bytes: int | None = None,
 ) -> int | None:
     """Return the strictest per-region budget across RAM and accelerator memory."""
+    device = accelerator_region_state_budget_bytes(config, machine)
+    if (
+        device
+        and parameter_bytes
+        and config.prefetch_distance > 0
+        and not config.allow_training
+        and not should_hoist_resident_parameters(config, state_bytes=parameter_bytes, machine=machine)
+    ):
+        device = max(1, device // 2)
     candidates = [
         budget
         for budget in (
             streaming_region_budget(config, parameter_bytes=parameter_bytes),
-            accelerator_region_state_budget_bytes(config, machine),
+            device,
         )
         if budget is not None
     ]

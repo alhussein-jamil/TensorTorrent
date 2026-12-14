@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from tensortorrent.compile.fit import needs_parameter_streaming
+from tensortorrent.compile.fit import needs_parameter_streaming, streaming_window_budget
 from tensortorrent.compile.regions import RegionProgram
 from tensortorrent.config import CompileConfig
 from tensortorrent.errors import (
@@ -40,6 +40,7 @@ def build_parameter_store(
     pack_lookup_dirs: tuple[Path, ...] = (),
     pin_memory: bool = False,
     machine: object | None = None,
+    release_state: bool = True,
 ) -> ParameterStore:
     """Choose the cheapest parameter store that satisfies the RAM budget."""
     budget = config.ram_budget_bytes
@@ -69,6 +70,7 @@ def build_parameter_store(
             "allow_training for inference-only streaming."
         )
 
+    budget = streaming_window_budget(config)
     if budget is None:
         raise MemoryCapacityError("internal error: NVMe streaming selected without ram_budget_bytes")
     required = program.max_region_state_bytes()
@@ -94,7 +96,8 @@ def build_parameter_store(
         io_workers=config.storage_io_workers,
         queue_limit=config.storage_queue_depth,
     )
-    _release_resident_state(program)
+    if release_state:
+        _release_resident_state(program)
     return store
 
 

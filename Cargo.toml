@@ -37,6 +37,7 @@ parking_lot = "0.12"
 crossbeam-channel = "0.5"
 rayon = "1.10"
 libc = "0.2"
+crc32fast = "1"
 indexmap = { version = "2", features = ["serde"] }
 proptest = "1"
 criterion = { version = "0.5", features = ["html_reports"] }

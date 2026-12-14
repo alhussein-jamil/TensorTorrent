@@ -257,6 +257,15 @@ def test_streaming_records_measured_pack_pread_bandwidth() -> None:
     assert storage["bytes_per_s"] > 0
     assert any("storage_pread_measured=" in note for note in compiled.specialized.plan.notes)
 
+    from tensortorrent.runtime.simulator.discrete_event import simulate_schedule
+
+    sim = simulate_schedule(compiled.specialized.schedule, compiled._machine)
+    reads = [e for e in sim.timeline if e["opcode"] in ("Prefetch", "Load") and e["nbytes"]]
+    assert reads
+    for event in reads:
+        assert event["end_s"] - event["start_s"] == pytest.approx(event["nbytes"] / storage["bytes_per_s"])
+    assert compiled.specialized.validation["simulated_makespan_s"] == pytest.approx(sim.makespan_s)
+
 
 def test_allow_nvme_streaming_false_rejects_overbudget_compile() -> None:
     model = Deep().eval()
@@ -447,3 +456,25 @@ def test_shared_weights_and_buffers_stream_correctly() -> None:
     torch.testing.assert_close(sd["graph_module.shared.weight"], model.shared.weight)
     torch.testing.assert_close(sd["graph_module.scale"], model.scale)
     compiled.close()
+
+
+def test_compile_trace_respects_streaming_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    from tensortorrent.compile import eager_cpu
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("export-free path bypassed the streaming budget")
+
+    monkeypatch.setattr(eager_cpu, "should_prefer_eager_cpu_without_export", unexpected)
+    monkeypatch.setattr(eager_cpu, "should_prefer_eager_gpu_without_export", unexpected)
+    model = Deep().eval()
+    x = torch.randn(2, 64)
+    expected = model(x).detach()
+    trace = tmp_path / "trace.json"
+    cfg = tt.CompileConfig(ram_budget_bytes=40000, use_torch_compile=False)
+    with tt.compile(model, ((x,), {}), cfg, devices="cpu", trace_path=trace) as compiled:
+        assert compiled.executor.parameter_store.stats()["bytes_read"] > 0
+        torch.testing.assert_close(compiled(x), expected)
+    events = json.loads(trace.read_text())["traceEvents"]
+    assert any(event.get("ph") == "X" and "dur" in event for event in events)

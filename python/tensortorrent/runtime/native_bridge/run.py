@@ -16,7 +16,6 @@ from tensortorrent.ir.graph import OpCode
 from tensortorrent.native import require_native
 from tensortorrent.runtime.execution_context import ExecutionContext
 from tensortorrent.runtime.native_bridge.residency import (
-    _alias_host_compute_resources,
     _configure_virtual_backends,
     _move_tensor_to_resource,
     _register_persistent_residency,
@@ -319,10 +318,8 @@ def _run_schedule_native_body(
                         ownership=CopyOwnership.PARAMETER,
                         nbytes=nbytes,
                     )
-                # Also publish under the runtime host label when Load targeted pinned RAM.
-                if dest != ctx.host_resource and not ctx.copies.has(tensor_id, ctx.host_resource):
-                    ctx.alias_copy(tensor_id, dest, ctx.host_resource)
-                _alias_host_compute_resources(executor, ctx, tensor_id, dest)
+                # Only the scheduled destination has a matching Evict. A second host
+                # alias would retain every staged tensor until the forward ends.
                 sizes.append(nbytes)
             return sizes
 

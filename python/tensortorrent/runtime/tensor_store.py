@@ -523,8 +523,13 @@ class StreamingParameterStore(ParameterStore):
             if native_store is None:
                 raise StorageError(f"native streaming store missing while loading {name}")
             native_before = dict(native_store.stats())
-            raw = native_store.acquire_bytes(name)
-            native_acquired = True
+            pin = self._pin_memory and torch.cuda.is_available()
+            if pin and block.compression == CompressionKind.NONE and hasattr(native_store, "read_into"):
+                raw = torch.empty(block.nbytes, dtype=torch.uint8, device="cpu", pin_memory=True)
+                native_store.read_into(name, raw.numpy())
+            else:
+                raw = native_store.acquire_bytes(name)
+                native_acquired = True
             native_after = dict(native_store.stats())
             with self._lock:
                 self._stats.extra["native_streaming_acquire"] = (
@@ -543,18 +548,17 @@ class StreamingParameterStore(ParameterStore):
                     else:
                         self._stats.cache_misses += 1
             io_end = time.perf_counter()
-            # Native returns a writable bytearray when possible; otherwise one
-            # copy via the buffer protocol. Avoid bytes(raw) → bytearray(raw).
-            buf = raw if isinstance(raw, bytearray) else bytearray(memoryview(raw))
-            if len(buf) != block.nbytes:
-                raise StorageError(f"Short read for {name}: expected {block.nbytes} bytes, read {len(buf)}")
-            # Native streaming store verifies checksum_crc32 when present in the pack.
             dtype = getattr(torch, block.dtype, None)
             if dtype is None:
                 raise StorageError(f"Unsupported stored dtype {block.dtype} for {name}")
-            tensor = torch.frombuffer(buf, dtype=dtype).reshape(block.shape)
-            # Retain `buf` for tensor lifetime (frombuffer does not own storage).
-            backing_buf: bytearray | None = buf
+            backing_buf: bytearray | None = None
+            if isinstance(raw, torch.Tensor):
+                tensor = raw.view(dtype).reshape(block.shape)
+            else:
+                backing_buf = raw if isinstance(raw, bytearray) else bytearray(memoryview(raw))
+                if len(backing_buf) != block.nbytes:
+                    raise StorageError(f"Short read for {name}: expected {block.nbytes} bytes, read {len(backing_buf)}")
+                tensor = torch.frombuffer(backing_buf, dtype=dtype).reshape(block.shape)
             if block.compression == CompressionKind.INT8_AFFINE:
                 if block.scale is None:
                     raise StorageError(f"int8_affine block {name} missing scale")
@@ -566,7 +570,7 @@ class StreamingParameterStore(ParameterStore):
                 tensor = ((tensor.float() - float(block.zero_point)) * float(block.scale)).to(logical_dtype)
                 tensor = tensor.reshape(logical_shape)
                 backing_buf = None  # compressed path owns new storage
-            if self._pin_memory and torch.cuda.is_available():  # pragma: no cover
+            if pin and not tensor.is_pinned():
                 tensor = tensor.pin_memory()
                 backing_buf = None
             with self._lock:

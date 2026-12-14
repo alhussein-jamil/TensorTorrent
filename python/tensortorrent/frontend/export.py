@@ -178,8 +178,11 @@ def compile(
     cfg = _apply_device_selection(config or CompileConfig(), devices)
     model_name = name or type(model).__name__
     _require_nn_module(model)
-    # Artifact persistence needs a real ExportedProgram; keep the full path.
-    if artifact_dir is None and machine is None and measurements is None:
+    from tensortorrent.compile.eager_cpu import module_parameter_bytes
+
+    # Export-free executors bypass the budgeted parameter store.
+    over_budget = cfg.ram_budget_bytes is not None and module_parameter_bytes(model) > cfg.ram_budget_bytes
+    if artifact_dir is None and machine is None and measurements is None and not over_budget:
         from tensortorrent.compile.eager_cpu import (
             build_eager_fused_compiled_module,
             should_prefer_eager_cpu_without_export,

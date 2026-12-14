@@ -156,95 +156,17 @@ class ScheduleExecutor:
                 f"ExecutableSchedule {schedule.graph_name!r} failed validation: {msg}"
             ) from ScheduleValidationError(msg)
 
-    def _parameter_nbytes_from_schedule(self, schedule: ExecutableSchedule) -> dict[str, int]:
-        """Best-effort nbytes per parameter tensor id referenced by H2D transfers.
-
-        Prefer static ``program.values`` metadata — never ``store.acquire`` here.
-        Acquiring multi-GiB packs during executor init previously doubled host RAM.
-        """
-        sizes: dict[str, int] = {}
-        values = getattr(self.program, "values", {}) or {}
-        for inst in schedule.instructions:
-            if inst.opcode != OpCode.TRANSFER:
-                continue
-            if str(inst.attributes.get("kind") or "") != InstructionKind.PARAMETER_HOST_TO_DEVICE:
-                continue
-            for tensor_id in inst.outputs or inst.inputs or ():
-                name = str(tensor_id)
-                if name in sizes:
-                    continue
-                spec = values.get(name)
-                nbytes = int(getattr(spec, "nbytes", 0) or 0) if spec is not None else 0
-                if nbytes <= 0:
-                    tensor_nbytes = (inst.attributes or {}).get("tensor_nbytes") or {}
-                    if isinstance(tensor_nbytes, dict) and name in tensor_nbytes:
-                        nbytes = int(tensor_nbytes.get(name) or 0)
-                if nbytes <= 0:
-                    nbytes = int(getattr(inst, "nbytes", 0) or 0) if len(inst.outputs or inst.inputs or ()) == 1 else 0
-                if nbytes <= 0 and name in getattr(self.program, "state_bindings", {}):
-                    # Live module attribute (no pack materialize) — nbytes only.
-                    try:
-                        tensor = self.program.state_tensor(name)
-                        if torch.is_tensor(tensor) and int(tensor.numel()) > 0:
-                            nbytes = int(tensor.numel()) * int(tensor.element_size())
-                    except Exception:  # noqa: BLE001
-                        nbytes = 0
-                sizes[name] = max(0, nbytes)
-        return sizes
-
     def _select_persistent_parameter_ids(self, schedule: ExecutableSchedule) -> set[str] | None:
         """``None`` = full hoist; ``set`` = partial (possibly empty = transfer/evict)."""
         if not self._hoist_resident_parameters or getattr(self.parameter_store, "needs_prefetch", False):
             return set()
-        from tensortorrent.compile.fit import (
-            cuda_device_index_from_resource,
-            live_hoist_budget_bytes,
-            select_persistent_parameter_ids,
-            should_hoist_resident_parameters,
-        )
+        from tensortorrent.compile.fit import schedule_residency
 
-        try:
-            state_bytes = int(self.program.total_state_bytes())
-        except Exception:  # noqa: BLE001
-            state_bytes = 0
-        cfg = self._config
         if self._partial_hoist_oom:
             return set()
-        if cfg is not None and should_hoist_resident_parameters(cfg, state_bytes=state_bytes, machine=self.machine):
-            return None  # full hoist
-        if cfg is None:
-            # No config → preserve historical all-or-nothing True behavior.
-            return None if self._hoist_resident_parameters else set()
-        sizes = self._parameter_nbytes_from_schedule(schedule)
-        if not sizes:
-            return set()
-        target_indices: set[int] = set()
-        transfer_groups: list[tuple[str, ...]] = []
-        for inst in schedule.instructions:
-            if inst.opcode != OpCode.TRANSFER:
-                continue
-            if str(inst.attributes.get("kind") or "") != InstructionKind.PARAMETER_HOST_TO_DEVICE:
-                continue
-            index = cuda_device_index_from_resource(str(inst.destination or ""))
-            if index is not None:
-                target_indices.add(index)
-            names = tuple(str(t) for t in (inst.outputs or inst.inputs or ()) if str(t) in sizes)
-            if names:
-                transfer_groups.append(names)
-        budget = live_hoist_budget_bytes(
-            cfg,
-            self.machine,
-            device_indices=target_indices or None,
-            synchronize=True,
-        )
-        if budget is None:
+        if self._config is None:
             return None
-        selected = select_persistent_parameter_ids(
-            sizes,
-            budget_bytes=int(budget),
-            transfer_groups=transfer_groups or None,
-        )
-        return selected
+        return schedule_residency(self.program, schedule, self._config, self.machine, live=True)
 
     def _steady_state_schedule(self, schedule: ExecutableSchedule) -> ExecutableSchedule:
         """Drop one-time resident parameter transfers from repeated inference.

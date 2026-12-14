@@ -189,15 +189,13 @@ def estimate_request_capacity(
         state_bytes, streaming, cpu_only, resident_device = _footprint
 
     if streaming:
-        region_cap = None
-        if hasattr(config, "ram_budget_bytes") and config.ram_budget_bytes is not None:
-            from tensortorrent.compile.fit import streaming_region_budget
+        from tensortorrent.compile.fit import streaming_window_budget
 
-            region_cap = streaming_region_budget(config, parameter_bytes=state_bytes)
-        if region_cap is None and program is not None and hasattr(program, "max_region_state_bytes"):
-            region_cap = int(program.max_region_state_bytes())
-        prefetch = int(getattr(config, "prefetch_distance", 1) or 0)
-        window = int(region_cap or 0) * (1 + max(0, prefetch))
+        # The store retains decoded blocks up to its ceiling even after a region releases them.
+        window = streaming_window_budget(config)
+        if window is None:
+            prefetch = getattr(plan, "prefetch_distance", getattr(config, "prefetch_distance", 1))
+            window = int(program.max_region_state_bytes()) * (1 + max(0, int(prefetch)))
         host_need = max(activation_peak, max(0, host_peak - state_bytes), window)
     else:
         # Resident params are shared across in-flight requests.

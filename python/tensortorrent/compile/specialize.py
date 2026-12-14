@@ -8,12 +8,18 @@ import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from time import perf_counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tensortorrent.backends import backend_by_id
-from tensortorrent.closed import InstructionKind, SimulationStatus, closed_str
+from tensortorrent.closed import InstructionKind, ProfileLevel, SimulationStatus, closed_str
 from tensortorrent.compile.artifacts import PortableArtifact, SpecializedArtifact
 from tensortorrent.compile.concurrency import ConcurrencyDecision, dependency_levels
+from tensortorrent.compile.fit import (
+    accelerator_hoist_budget_bytes,
+    schedule_residency,
+    streaming_window_budget,
+    transfer_activation_bytes,
+)
 from tensortorrent.compile.measure import (
     MeasurementSet,
     RegionMeasurement,
@@ -27,6 +33,10 @@ from tensortorrent.hardware.discovery import discover_resource_graph
 from tensortorrent.hardware.fingerprint import machine_fingerprint
 from tensortorrent.ir.resource_graph import ResourceGraph
 from tensortorrent.planner.maximal import ExecutionPlan, plan_execution
+
+if TYPE_CHECKING:
+    from tensortorrent.runtime.schedule import ExecutableSchedule
+    from tensortorrent.runtime.simulator import SimulationResult
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +73,7 @@ def specialize_for_machine(
     # Region-input capture materializes a full sequential forward (and can retain a
     # second weight footprint). Skip it unless region measurement needs those
     # tensors — planning works from IR priors alone when measure_regions=False.
+    measure_locally = measurements is None and config.measure_regions
     if measurements is None:
         measurements = MeasurementSet()
         if program is not None and example_inputs is not None and config.measure_regions:
@@ -127,12 +138,13 @@ def specialize_for_machine(
         plan = plan_execution(portable.ir, machine, config, measurements)
         finalists = list(plan.finalist_plans) or [plan]
         storage_bps = _planning_storage_bandwidth(machine)
+        window = streaming_window_budget(config)
         for cand in finalists:
             refined = refine_prefetch_distance(
                 cand,
                 distance=config.prefetch_distance,
                 adaptive=config.adaptive_prefetch,
-                ram_budget_bytes=config.ram_budget_bytes,
+                ram_budget_bytes=window,
                 storage_bytes_per_s=storage_bps,
             )
             cand.prefetch_distance = refined.prefetch_distance
@@ -162,6 +174,7 @@ def specialize_for_machine(
 
     # Rank finalists with DES *before* expensive region compilation.
     t0 = perf_counter()
+    trials: dict[int, tuple[ExecutableSchedule, SimulationResult]] = {}
     plan, executable_schedule, sim, prefetch, select_stats = _select_finalist_by_simulation(
         finalists,
         program=program,
@@ -169,6 +182,7 @@ def specialize_for_machine(
         activation_budget_bytes=config.activation_budget_bytes,
         machine=machine,
         config=config,
+        prefetch_trials=trials,
     )
     timing["simulate_s"] = select_stats.get("batch_simulation_s", 0.0)
     timing["schedule_build_s"] = select_stats.get("schedule_build_s", 0.0)
@@ -199,6 +213,45 @@ def specialize_for_machine(
                 f"Binding for {placement.region_id} is {binding.backend_id}/{binding.device} "
                 f"but plan says {placement.backend_id}/{placement.device}"
             )
+
+    if (
+        len(trials) == 2
+        and measure_locally
+        and compile_regions
+        and config.adaptive_prefetch
+        and config.objective == Objective.LATENCY
+        and not config.allow_training
+        and not config.process_workers
+        and forced_plan is None
+        and program is not None
+        and example_inputs is not None
+        and all(p.backend_id in ("cuda", "rocm") for p in plan.placements)
+        and (not streaming or config.profile_level == ProfileLevel.FULL)
+    ):
+        from tensortorrent.compile.bakeoff import measure_prefetch
+
+        t0 = perf_counter()
+        measured = measure_prefetch(
+            program,
+            portable,
+            bindings,
+            example_inputs,
+            schedules={depth: schedule for depth, (schedule, _) in trials.items()},
+            config=config,
+            machine=machine,
+            artifact_dir=output_dir.parent if output_dir else None,
+        )
+        chosen = min(measured, key=measured.__getitem__)
+        profile["prefetch"] = {
+            "simulated_depth": prefetch,
+            "selected_depth": chosen,
+            "median_s": {str(k): v for k, v in measured.items()},
+        }
+        if chosen != prefetch:
+            executable_schedule, sim = trials[chosen]
+            _recompute_winner_metadata(plan, finalists, machine=machine, config=config, prefetch=chosen, sim=sim)
+        plan.notes.append(f"measured_prefetch_distance={chosen} median_s={measured[chosen]:.6g}")
+        timing["prefetch_benchmark_s"] = perf_counter() - t0
 
     collectives = plan_collectives(portable.ir, machine, plan.devices_used)
     if collectives:
@@ -559,9 +612,8 @@ def _prefetch_variants(estimated: int, *, streaming: bool, max_distance: int = 8
     the analytically preferred distance is first so every finalist gets its
     primary schedule before exploratory alternatives consume slots.
 
-    Non-streaming (resident transfer+evict) stays at ``0`` until DES peak-memory
-    validation for overlapped H2D/compute windows is wired; exploring ``d>0``
-    currently over-subscribes VRAM on tight budgets.
+    Resident weights have no disk queue. Only consider double buffering
+    when the caller has reserved two device slots.
 
     Priority (clamp + dedup): estimated, 0, 1, estimated-1, estimated+1.
     When the estimate is 0 (hard disable / no overlap), do not explore positives.
@@ -572,13 +624,7 @@ def _prefetch_variants(estimated: int, *, streaming: bool, max_distance: int = 8
     if est == 0:
         return [0]
     ordered = [est, 0, 1, max(0, est - 1), min(max_distance, est + 1)]
-    out: list[int] = []
-    seen: set[int] = set()
-    for v in ordered:
-        if 0 <= v <= max_distance and v not in seen:
-            seen.add(v)
-            out.append(v)
-    return out
+    return list(dict.fromkeys(ordered))
 
 
 def _simulated_objective_score(
@@ -825,6 +871,7 @@ def _select_finalist_by_simulation(
     activation_budget_bytes: int | None,
     machine: ResourceGraph,
     config: CompileConfig,
+    prefetch_trials: dict[int, tuple[ExecutableSchedule, SimulationResult]] | None = None,
 ) -> tuple[ExecutionPlan, Any, Any, int, dict[str, Any]]:
     """Build schedule variants for finalists, batch-DES, pick objective winner.
 
@@ -890,7 +937,28 @@ def _select_finalist_by_simulation(
             t_build += perf_counter() - t0
 
     residencies = [attach_residency_to_plan(plan, program) for plan in selected_finalists]
-    pref_lists = [_prefetch_variants(plan.prefetch_distance, streaming=streaming) for plan in selected_finalists]
+    max_depth = 8
+    if streaming and program is not None and config.ram_budget_bytes is not None:
+        window = streaming_window_budget(config)
+        largest = program.max_region_state_bytes()
+        if window is not None and largest:
+            max_depth = min(max_depth, max(0, window // largest - 1))
+    device_budget = None
+    if program is not None and config.allow_gpu and not config.allow_training:
+        device_budget = accelerator_hoist_budget_bytes(
+            config, machine, activation_bytes=transfer_activation_bytes(program)
+        )
+    pref_lists = []
+    for plan in selected_finalists:
+        sizes = sorted((p.state_bytes for p in plan.placements if p.backend_id in ("cuda", "rocm")), reverse=True)
+        if len(sizes) >= 2 and device_budget is not None:
+            if sum(sizes[:2]) > device_budget:
+                pref_lists.append([0])
+                continue
+            if not streaming and plan.prefetch_distance > 0 and sum(sizes) > device_budget:
+                pref_lists.append([1, 0])
+                continue
+        pref_lists.append(_prefetch_variants(plan.prefetch_distance, streaming=streaming, max_distance=max_depth))
     max_rounds = max((len(p) for p in pref_lists), default=1)
 
     # (finalist_index, plan, prefetch, pageable, schedule)
@@ -922,20 +990,10 @@ def _select_finalist_by_simulation(
     machine.allow_host_staged_transfers = bool(config.allow_host_staged_transfers)
 
     def _des_view(sched: Any) -> Any:
-        # Non-streaming: score the same residency policy the runtime will use.
-        # Full hoist → drop parameter H2D/evict from the DES view. Partial
-        # persistent residency is applied at runtime only; scoring it in DES
-        # produced infeasible variants on near-VRAM fits (fit@0.9).
-        if streaming:
+        if streaming or config.allow_training:
             return sched
-        from tensortorrent.compile.fit import should_hoist_resident_parameters
-
-        state_bytes = int(program.total_state_bytes()) if program is not None else 0
-        if program is not None and not should_hoist_resident_parameters(
-            config, state_bytes=state_bytes, machine=machine
-        ):
-            return sched
-        return hoist_resident_parameter_transfers(sched, drop_parameter_evicts=True)
+        persistent = schedule_residency(program, sched, config, machine, live=False) if program is not None else None
+        return hoist_resident_parameter_transfers(sched, drop_parameter_evicts=True, tensor_ids=persistent)
 
     def _simulate(batch: list[Any]) -> tuple[list[Any], float, dict[str, Any]]:
         t0 = perf_counter()
@@ -1031,6 +1089,15 @@ def _select_finalist_by_simulation(
     best_score = float(winner["raw_score"])
 
     _, win_plan, win_prefetch, win_pageable, win_sched = variants[best_idx]
+    if prefetch_trials is not None:
+        # Always time the actual winner, including when the analytic tie-break
+        # picked a different depth than sorting by raw score would have selected.
+        prefetch_trials[win_prefetch] = (win_sched, best_sim)
+        for item in sorted(scored, key=lambda x: x["raw_score"]):
+            _, candidate_plan, depth, pageable, candidate = variants[item["variant_idx"]]
+            if candidate_plan is win_plan and pageable == win_pageable and bool(depth) != bool(win_prefetch):
+                prefetch_trials[depth] = (candidate, item["outcome"])
+                break
     analytic_rank = _plan_analytic_rank(win_plan, default=0)
     finalist_rank = _plan_finalist_rank(win_plan, selected_finalists, default=analytic_rank)
     simulated_rank = int(simulated_rank_by_variant.get(best_idx, 0))
@@ -1302,7 +1369,10 @@ def _decide_concurrency(
 
 
 def _planning_storage_bandwidth(machine: ResourceGraph) -> float | None:
-    """Best discovered storage bandwidth for adaptive prefetch planning."""
+    """Prefer the active pack over measurements from unrelated mounts."""
+    pack = machine.links.get("pack_read::cpu")
+    if pack is not None and pack.measured and pack.bytes_per_s:
+        return pack.bytes_per_s
     measured = [
         float(link.bytes_per_s)
         for link in machine.links.values()

@@ -98,9 +98,9 @@ def benchmark_pack_payload(path: Path, *, offset: int, nbytes: int) -> StorageBe
     return benchmark_pread(
         path,
         offset=offset,
-        nbytes=nbytes,
+        nbytes=min(nbytes, 8 << 20),
         iters=3,
-        notes="model pack payload pread",
+        notes="warm model pack payload pread (OS page cache may serve reads)",
     )
 
 

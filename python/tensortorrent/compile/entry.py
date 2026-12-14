@@ -14,11 +14,12 @@ from tensortorrent.compile.bakeoff import (
     select_sequential_beyond_vram_plan,
     time_executor,
 )
-from tensortorrent.compile.cache import _attach_storage_measurement
+from tensortorrent.compile.cache import _attach_storage_measurement, measure_pack
 from tensortorrent.compile.concurrency import dependency_levels
 from tensortorrent.compile.fit import (
     exceeds_accelerator_region_budget,
     exported_parameter_bytes,
+    needs_parameter_streaming,
     region_state_budget,
     should_force_single_region,
 )
@@ -60,6 +61,7 @@ def compile_exported_program(
     from tensortorrent.runtime.graph_executor import GraphExecutor
     from tensortorrent.runtime.module import CompiledModule
     from tensortorrent.runtime.provisioning import (
+        _ensure_pack,
         build_parameter_store,
         intraop_threads,
         schedule_needs_host_pin,
@@ -83,6 +85,13 @@ def compile_exported_program(
         machine=machine_for_fit,
     )
     _check_early_fit(program, machine_for_fit, config)
+    storage = None
+    if needs_parameter_streaming(config, state_bytes=program.total_state_bytes()) and not config.allow_training:
+        pack_path = _ensure_pack(
+            program, portable, config, artifact_dir=artifact_dir, pack_lookup_dirs=pack_lookup_dirs
+        )
+        machine_for_fit, storage = measure_pack(machine_for_fit, pack_path)
+        machine = machine_for_fit
     example_flat = _example_flat_inputs(exported, program)
     fusion_eligible = (
         len(program.regions) > 1
@@ -454,7 +463,7 @@ def compile_exported_program(
             measurements=measurements,
         )
         workers = worker_count(specialized, config)
-        if example_flat is not None and not config.allow_training:
+        if example_flat is not None and not config.allow_training and storage is None:
             (
                 program,
                 portable,
@@ -481,6 +490,8 @@ def compile_exported_program(
             if cpu_extra.get("fused_cpu_baseline"):
                 workers = 1
 
+    if storage is not None:
+        _attach_storage_measurement(storage, specialized)
     if artifact_dir is not None:
         portable.save(artifact_dir)
         specialized.save(artifact_dir / "specialized")
@@ -504,7 +515,6 @@ def compile_exported_program(
             pin_memory=schedule_needs_host_pin(schedule),
             machine=machine_for_fit,
         )
-    _attach_storage_measurement(store, specialized)
     reuse_meta = portable.metadata.get("buffer_reuse") or specialized.profile.get("buffer_reuse") or {}
     reuse_assignment = dict(reuse_meta.get("assignment") or {})
     executor = GraphExecutor(
@@ -543,7 +553,6 @@ def compile_exported_program(
             sched = getattr(executor, "_schedule_executor", None)
             if sched is not None:
                 sched.parameter_store = store
-            _attach_storage_measurement(store, specialized)
     return CompiledModule(
         portable=portable,
         specialized=specialized,

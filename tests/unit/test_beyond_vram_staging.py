@@ -560,3 +560,36 @@ def test_partial_hoist_shrinks_coalesced_parameter_transfer() -> None:
     assert shrunk.outputs == ("c",)
     assert shrunk.nbytes == 100
     assert any("partial_shrunk_transfers=1" in n for n in out.notes)
+
+
+def test_streaming_double_buffers_device_and_staging_slots() -> None:
+    machine = _gpu_machine(pinned_alloc=8192, numa_alloc=16384, vram_alloc=8192)
+    plan = _stream_plan(1024, 1024, 1024, 1024)
+    for depth in (0, 1, 3):
+        schedule = build_executable_schedule(plan, streaming=True, machine=machine, prefetch_distance=depth)
+        loads = _parameter_loads(schedule)
+        slots = 2 if depth else 1
+        for index, load in enumerate(loads):
+            if index < slots:
+                assert not any(d.startswith("evict::") for d in load.depends_on)
+            else:
+                prior = index - slots
+                assert f"evict::state::region_{prior}" in load.depends_on
+                assert f"evict::state::staging::region_{prior}" in load.depends_on
+
+
+def test_partial_hoist_preserves_two_slot_limit() -> None:
+    from dataclasses import replace
+
+    from tensortorrent.runtime.schedule import hoist_resident_parameter_transfers
+
+    plan = _stream_plan(*([1024] * 6))
+    plan.placements = [replace(p, device="cuda_gpu_0", backend_id="cuda") for p in plan.placements]
+    schedule = build_executable_schedule(plan, streaming=False, prefetch_distance=1)
+    steady = hoist_resident_parameter_transfers(
+        schedule, drop_parameter_evicts=True, tensor_ids={"state::region_2", "state::region_3"}
+    )
+    copies = [i for i in steady.instructions if i.opcode == OpCode.TRANSFER]
+    assert len(copies) == 4
+    assert "evict::state::region_0" in copies[2].depends_on
+    assert "evict::state::region_1" in copies[3].depends_on

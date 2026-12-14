@@ -67,3 +67,37 @@ def test_safe_time_executor_real_measure_is_marked_measured(monkeypatch: Any) ->
     )
     assert timing.measured is True
     assert timing.seconds == 0.0125
+
+
+def test_prefetch_trials_close_shared_store_and_reject_failed_candidates(monkeypatch: Any) -> None:
+    from unittest.mock import Mock
+
+    import pytest
+
+    from tensortorrent.compile import bakeoff
+    from tensortorrent.errors import RuntimePlanError, SpecializationError
+    from tensortorrent.runtime import provisioning
+
+    store = Mock()
+    monkeypatch.setattr(provisioning, "build_parameter_store", Mock(return_value=store))
+    timing = Mock(side_effect=[RuntimePlanError("capacity"), 0.02, float("inf"), RuntimePlanError("capacity")])
+    monkeypatch.setattr(bakeoff, "time_executor", timing)
+
+    def run() -> dict[int, float]:
+        return bakeoff.measure_prefetch(
+            Mock(),
+            Mock(),
+            {},
+            [],
+            schedules={0: Mock(instructions=()), 1: Mock(instructions=())},
+            config=CompileConfig(),
+            machine=ResourceGraph(fingerprint="test"),
+            artifact_dir=None,
+        )
+
+    assert run() == {1: 0.02}
+    store.close.assert_called_once()
+    with pytest.raises(SpecializationError, match="No prefetch candidate"):
+        run()
+    assert store.close.call_count == 2
+    assert all(call.kwargs["parameter_store"] is store for call in timing.call_args_list)

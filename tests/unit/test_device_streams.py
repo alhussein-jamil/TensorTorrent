@@ -36,7 +36,7 @@ def test_cuda_event_handle_protocol() -> None:
     assert handle.is_complete() is True
 
 
-def test_overflow_h2d_pins_and_caches_host_source() -> None:
+def test_overflow_h2d_reads_current_host_contents() -> None:
     if not torch.cuda.is_available():
         return
     from tensortorrent.runtime.pinning import pin_for_dma
@@ -61,11 +61,12 @@ def test_overflow_h2d_pins_and_caches_host_source() -> None:
         dest, event = runtime.transfer(host, torch.device("cuda", 0))
         assert event is not None
         assert dest.device.type == "cuda"
-        cached = runtime._pinned_cache[id(host)]
-        assert cached.is_pinned()
-        dest2, _event2 = runtime.transfer(host, torch.device("cuda", 0))
-        assert runtime._pinned_cache[id(host)] is cached
         event.wait()
+        torch.testing.assert_close(dest.cpu(), host)
+        host.add_(1)
+        dest2, event2 = runtime.transfer(host, torch.device("cuda", 0))
+        assert event2 is not None
+        event2.wait()
         torch.testing.assert_close(dest2.cpu(), host)
         # Same-shape H2D after release recycles device storage.
         runtime.release_buffer(dest)
@@ -77,7 +78,6 @@ def test_overflow_h2d_pins_and_caches_host_source() -> None:
         runtime.release_buffer(dest2)
     finally:
         runtime.close()
-        assert runtime._pinned_cache == {}
 
 
 def test_async_h2d_then_compute_matches_blocking() -> None:
@@ -138,3 +138,62 @@ def test_schedule_path_numeric_with_streams() -> None:
         torch.testing.assert_close(y.cpu(), model(x), atol=1e-4, rtol=1e-4)
     finally:
         compiled.close()
+
+
+def test_recycled_weights_wait_for_last_compute_reader() -> None:
+    if not torch.cuda.is_available():
+        return
+    target = torch.device("cuda", 0)
+    binding = SimpleNamespace(backend_id="cuda", device="cuda_gpu_0", compiled=SimpleNamespace(torch_device=target))
+    runtime = DeviceStreamRuntime.maybe_create({"r": binding})
+    assert runtime is not None
+    try:
+        host = torch.ones(512, 512, pin_memory=True)
+        other = torch.zeros_like(host, pin_memory=True)
+        weights, copied = runtime.transfer(host, target)
+        runtime.wait_on_compute(target, copied)
+
+        def read_after_work() -> torch.Tensor:
+            for _ in range(8):
+                torch.mm(weights, weights)
+            return weights.clone()
+
+        result, done = runtime.run_compute(target, read_after_work)
+        runtime.release_buffer(weights)
+        next_weights, ready = runtime.transfer(other, target)
+        assert next_weights.data_ptr() == weights.data_ptr()
+        assert ready is not None and done is not None
+        ready.wait()
+        done.wait()
+        torch.testing.assert_close(result.cpu(), host)
+        torch.testing.assert_close(next_weights.cpu(), other)
+    finally:
+        runtime.close()
+
+
+def test_beyond_vram_selects_faster_measured_schedule(tmp_path) -> None:
+    import pytest
+
+    import tensortorrent as tt
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    model = nn.Sequential(*(nn.Linear(512, 512, bias=False) for _ in range(10))).eval()
+    x = torch.randn(16, 512)
+    expected = model(x).detach()
+    for ram in (None, 4 << 20):
+        config = tt.CompileConfig(
+            use_torch_compile=False,
+            cache_dir=str(tmp_path),
+            max_region_nodes=1,
+            vram_budget_bytes=6 << 20,
+            ram_budget_bytes=ram,
+            profile_level="full",
+        )
+        with tt.compile(model, (x,), config=config, devices="cuda") as compiled:
+            trial = compiled.profile()["prefetch"]
+            assert "0" in trial["median_s"] and len(trial["median_s"]) == 2
+            assert trial["selected_depth"] == compiled.specialized.plan.prefetch_distance
+            assert trial["median_s"][str(trial["selected_depth"])] == min(trial["median_s"].values())
+            for _ in range(3):
+                torch.testing.assert_close(compiled(x).cpu(), expected, rtol=1e-4, atol=1e-5)

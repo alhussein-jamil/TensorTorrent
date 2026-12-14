@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from collections.abc import Callable
+from typing import Any
 
 import torch
 
@@ -29,4 +30,5 @@ def move_for_training(tensor: torch.Tensor, device: torch.device | str) -> torch
     if not isinstance(tensor, torch.Tensor):
         raise TypeError(f"move_for_training expects a torch.Tensor, got {type(tensor).__name__}")
     target = torch.device(device) if not isinstance(device, torch.device) else device
-    return cast(torch.Tensor, GradDeviceMove.apply(tensor, target))  # type: ignore[no-untyped-call]
+    apply_move: Callable[[torch.Tensor, torch.device], torch.Tensor] = GradDeviceMove.apply
+    return apply_move(tensor, target)

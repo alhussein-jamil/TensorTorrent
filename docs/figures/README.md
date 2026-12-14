@@ -1,13 +1,5 @@
-# Figures
+# TensorTorrent artwork
 
-Hand-authored SVGs (dark panel, cyan `#58B0D0` → purple `#8058C0`):
+Use [logo-banner.png](logo-banner.png) for the README, [logo-icon.png](logo-icon.png) for square icons and [social-banner.png](social-banner.png) for social previews.
 
-| File | Used by |
-| --- | --- |
-| `pipeline.svg` | README, architecture |
-| `planner.svg` | planner docs |
-| `runtime.svg` | runtime docs |
-| `memory.svg` | heterogeneous hardware |
-| `logo-*.png` / `logo.svg` | branding |
-
-Benchmark plots: [`benchmarks/evidence/figures/`](../../benchmarks/evidence/figures/).
+The [overlap timeline](overlap.svg) illustrates scheduling. The [pipeline](pipeline.svg), [planner](planner.svg), [runtime](runtime.svg) and [memory](memory.svg) diagrams accompany the architecture guides. For measured results see [benchmark figures](../../benchmarks/evidence/figures/).

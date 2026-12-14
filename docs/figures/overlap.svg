@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 310" role="img" aria-labelledby="title desc">
+  <title id="title">How prefetch hides transfer latency</title>
+  <desc id="desc">Read, copy, then compute each region. During compute A, the GPU receives B while the host reads C. Illustrative timing.</desc>
+  <rect width="1060" height="310" rx="18" fill="#090E19"/>
+  <g font-family="Lato, sans-serif" font-size="21" font-weight="700">
+    <text x="32" y="46" fill="#FFFFFF" font-size="26">Three regions in flight</text>
+    <text x="1026" y="45" text-anchor="end" fill="#B4BCD0" font-size="18">Illustrative timeline →</text>
+    <path d="M206 70V278M306 70V278M406 70V278M606 70V278M806 70V278M1006 70V278" stroke="#3A4260" stroke-dasharray="4 5"/>
+    <rect x="406" y="64" width="100" height="214" rx="10" fill="#58B0D0" opacity=".1"/>
+    <g fill="#DDE1F0">
+      <text x="32" y="108">Disk → RAM</text>
+      <text x="32" y="178">RAM → VRAM</text>
+      <text x="32" y="248">GPU compute</text>
+    </g>
+    <g fill="#B898E8">
+      <rect x="208" y="76" width="96" height="48" rx="8"/>
+      <rect x="308" y="76" width="96" height="48" rx="8"/>
+      <rect x="408" y="76" width="96" height="48" rx="8"/>
+    </g>
+    <g fill="#8597E2">
+      <rect x="308" y="146" width="96" height="48" rx="8"/>
+      <rect x="408" y="146" width="96" height="48" rx="8"/>
+      <rect x="608" y="146" width="96" height="48" rx="8"/>
+    </g>
+    <g fill="#58B0D0">
+      <rect x="408" y="216" width="196" height="48" rx="8"/>
+      <rect x="608" y="216" width="196" height="48" rx="8"/>
+      <rect x="808" y="216" width="196" height="48" rx="8"/>
+    </g>
+    <g fill="#090E19" text-anchor="middle">
+      <text y="107"><tspan x="256">Read A</tspan><tspan x="356">Read B</tspan><tspan x="456">Read C</tspan></text>
+      <text y="177"><tspan x="356">Copy A</tspan><tspan x="456">Copy B</tspan><tspan x="656">Copy C</tspan></text>
+      <text y="247"><tspan x="506">Run A</tspan><tspan x="706">Run B</tspan><tspan x="906">Run C</tspan></text>
+    </g>
+  </g>
+</svg>

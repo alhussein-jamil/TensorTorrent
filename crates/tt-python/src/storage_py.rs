@@ -1,5 +1,6 @@
 //! PyO3 bindings for native pack reader, chunk cache, and streaming store.
 
+use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyDict};
@@ -120,6 +121,16 @@ impl NativeStreamingStore {
             .detach(|| store.acquire_bytes(&key).map_err(|e| e.to_string()))
             .map_err(PyRuntimeError::new_err)?;
         Ok(PyByteArray::new(py, &data).into())
+    }
+
+    /// Fill caller-owned staging memory without an intermediate Python bytearray.
+    fn read_into(&self, py: Python<'_>, key: &str, destination: PyBuffer<u8>) -> PyResult<()> {
+        let data = py
+            .detach(|| self.inner.acquire_bytes(key).map_err(|e| e.to_string()))
+            .map_err(PyRuntimeError::new_err)?;
+        let result = destination.copy_from_slice(py, &data);
+        self.inner.release(key);
+        result
     }
 
     fn release(&self, key: &str) {

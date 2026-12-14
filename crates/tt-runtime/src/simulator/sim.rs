@@ -99,6 +99,22 @@ pub fn simulate_schedule(
     Ok(SimulationOutcome::Valid(result))
 }
 
+/// Wall time with at least one transfer and no concurrent compute.
+fn uncovered_copy_time(boundaries: &mut [(f64, i32, i32)]) -> f64 {
+    boundaries.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut copies, mut kernels) = (0, 0);
+    let (mut last, mut exposed) = (0.0, 0.0);
+    for &(time, copy_delta, kernel_delta) in boundaries.iter() {
+        if copies > 0 && kernels == 0 {
+            exposed += time - last;
+        }
+        copies += copy_delta;
+        kernels += kernel_delta;
+        last = time;
+    }
+    exposed
+}
+
 fn simulate_schedule_inner(
     schedule: &ExecutableSchedule,
     machine: &MachineModel,
@@ -130,9 +146,12 @@ fn simulate_schedule_inner(
         }
     }
 
-    let mut ready: VecDeque<&str> = remaining
+    // Independent copies contend for the same engine. Preserve schedule order.
+    let mut ready: VecDeque<&str> = schedule
+        .instructions
         .iter()
-        .filter_map(|(n, deps)| if deps.is_empty() { Some(*n) } else { None })
+        .filter(|inst| inst.depends_on.is_empty())
+        .map(|inst| inst.name.as_str())
         .collect();
 
     // Contention keys match executor.rs: stream_id / copy_engine_id / io_queue_id / link_id.
@@ -158,7 +177,7 @@ fn simulate_schedule_inner(
     let mut release_events = Vec::new();
     let mut bytes_read = 0u64;
     let mut bytes_transferred = 0u64;
-    let mut exposed = 0.0f64;
+    let mut boundaries = Vec::new();
     let mut cp_pred: HashMap<String, Option<String>> = HashMap::new();
     let mut cp_finish: HashMap<String, f64> = HashMap::new();
     let mut last_on_compute: HashMap<String, String> = HashMap::new();
@@ -250,6 +269,8 @@ fn simulate_schedule_inner(
                     dur = 1e-6;
                 }
                 let end = start + dur;
+                boundaries.push((start, 0, 1));
+                boundaries.push((end, 0, -1));
                 compute_free.insert(stream_key.clone(), end);
                 *resource_busy.entry(res.to_owned()).or_insert(0.0) += dur;
                 last_on_compute.insert(stream_key, name.to_owned());
@@ -354,7 +375,8 @@ fn simulate_schedule_inner(
                     *resource_busy.entry(format!("link:{link}")).or_insert(0.0) += dur;
                 }
                 bytes_transferred += n;
-                exposed += dur;
+                boundaries.push((start, 1, 0));
+                boundaries.push((end, -1, 0));
 
                 for tid in unique_tensors(inst) {
                     let tn = tensor_nbytes(inst, &tid);
@@ -704,7 +726,7 @@ fn simulate_schedule_inner(
         timeline,
         transfer_events,
         release_events,
-        exposed_transfer_latency_s: exposed,
+        exposed_transfer_latency_s: uncovered_copy_time(&mut boundaries),
         resource_busy_s: resource_busy,
         initiation_interval_s,
         simulated: true,
@@ -1198,6 +1220,19 @@ mod tests {
             attributes: Default::default(),
         };
         ExecutableSchedule::new("g", "fp", vec![a], vec![])
+    }
+
+    #[test]
+    fn simultaneous_copies_and_compute_are_not_double_counted() {
+        let mut events = [
+            (0., 1, 0),
+            (4., -1, 0),
+            (1., 1, 0),
+            (5., -1, 0),
+            (2., 0, 1),
+            (3., 0, -1),
+        ];
+        assert_eq!(uncovered_copy_time(&mut events), 4.0);
     }
 
     #[test]

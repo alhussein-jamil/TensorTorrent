@@ -261,24 +261,22 @@ impl PackReader {
     }
 }
 
-/// Incremental IEEE CRC32.
+/// IEEE CRC32 with runtime CPU feature detection and a portable fallback.
 #[must_use]
 pub fn crc32_ieee(data: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffffu32;
-    for &b in data {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            let mask = (!(crc & 1)).wrapping_add(1); // 0 or 0xFFFFFFFF
-            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
-        }
-    }
-    !crc
+    crc32fast::hash(data)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn ieee_checksum_matches_pack_format() {
+        assert_eq!(crc32_ieee(b"123456789"), 0xcbf4_3926);
+        assert_eq!(crc32_ieee(b""), 0);
+    }
 
     #[test]
     fn rejects_overlap() {

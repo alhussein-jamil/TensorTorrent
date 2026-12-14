@@ -185,6 +185,7 @@ def _append_region_parameter_h2d(
     destination: str,
     depends_on: tuple[str, ...],
     emitted_transfers: set[str],
+    double_buffer: bool = False,
 ) -> str | None:
     """Emit one coalesced host→device Transfer for a region's parameters.
 
@@ -216,6 +217,7 @@ def _append_region_parameter_h2d(
             attributes={
                 "region_id": region_id,
                 "kind": InstructionKind.PARAMETER_HOST_TO_DEVICE.value,
+                "double_buffer": double_buffer,
                 "simulated_until_validated": _transfer_is_simulated(source, destination),
                 **_mock_delay_attrs(destination, transfer=True),
                 "tensor_nbytes": tensor_nbytes,
@@ -463,9 +465,9 @@ def build_executable_schedule(
                 )
                 load_deps = [prefetch_name]
             load_name = f"load::{placement.region_id}"
-            # When streaming, Load waits for previous Evicts so live staging + VRAM stay bounded.
-            if streaming and index >= 1:
-                load_deps.extend(evict_gate.prior_deps(index))
+            # Keep at most two materialized regions, even for deeper disk read-ahead.
+            overlap = prefetch_distance > 0 and load_host != placement.device
+            load_deps.extend(evict_gate.prior_deps(index - int(overlap)))
             # Prefetch already paid pack I/O into host staging; Load is a sync/acquire.
             # Charging disk transfer again makes DES prefer prefetch=0 incorrectly.
             load_nbytes = 0 if prefetch_distance > 0 else int(placement.state_bytes)
@@ -514,7 +516,7 @@ def build_executable_schedule(
 
         elif placement.state_bytes > 0 and _tier_for_device(placement.device) == MemoryTier.DEVICE:
             # Resident pack: host-seeded weights → device Transfer (+ Evict after Compute).
-            # With prefetch_distance>0, H2D for region i waits only on Evict(i-d-1)
+            # With prefetch_distance>0, H2D for region i waits only on Evict(i-2)
             # so Transfer(i) can overlap Compute(i-1) when two regions fit in VRAM.
             state_inputs = state_t or (f"state::{placement.region_id}",)
             load_host = "cpu"
@@ -524,8 +526,7 @@ def build_executable_schedule(
                     break
             xfer_deps: tuple[str, ...]
             if prefetch_distance > 0:
-                lead = index - prefetch_distance - 1
-                gate = evict_gate.lead_gate(lead)
+                gate = evict_gate.lead_gate(index - 2)
                 xfer_deps = (gate,) if gate else ()
             else:
                 xfer_deps = tuple(dict.fromkeys(evict_gate.prior_deps(index)))
@@ -537,6 +538,7 @@ def build_executable_schedule(
                 source=load_host,
                 destination=placement.device,
                 depends_on=xfer_deps,
+                double_buffer=prefetch_distance > 0,
                 emitted_transfers=emitted_transfers,
             )
             if tname is not None:
@@ -858,16 +860,21 @@ def hoist_resident_parameter_transfers(
         return schedule
 
     instructions: list[Any] = []
+    remaining_evicts: list[str] = []
     for inst in schedule.instructions:
         if inst.name in drop_names:
             continue
         inst = shrink.get(inst.name, inst)
-        instructions.append(
-            replace(
-                inst,
-                depends_on=tuple(dep for dep in inst.depends_on if dep not in drop_names),
-            )
-        )
+        deps = [dep for dep in inst.depends_on if dep not in drop_names]
+        if _is_param_h2d(inst):
+            # Hoisting an intermediate region removes its Evict. Gate on the last
+            # surviving slot so later transfers cannot all launch at time zero.
+            slots = 2 if inst.attributes.get("double_buffer") else 1
+            if len(remaining_evicts) >= slots and remaining_evicts[-slots] not in deps:
+                deps.append(remaining_evicts[-slots])
+        elif inst.opcode == OpCode.EVICT and inst.attributes.get("kind") == InstructionKind.PARAMETER_EVICT:
+            remaining_evicts.append(inst.name)
+        instructions.append(replace(inst, depends_on=tuple(deps)))
     n_xfer_dropped = sum(
         1 for inst in schedule.instructions if inst.name in drop_names and inst.opcode == OpCode.TRANSFER
     )

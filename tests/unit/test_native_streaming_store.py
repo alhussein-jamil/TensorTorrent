@@ -64,3 +64,19 @@ def test_failed_decode_releases_native_lease(tmp_path: Path) -> None:
         assert store._staging == {}
     finally:
         store.close()
+
+
+def test_native_read_into_checks_size_and_preserves_bytes(tmp_path: Path) -> None:
+    tensor = torch.arange(64, dtype=torch.float32)
+    pack = pack_state_dict({"w": tensor}, tmp_path / "m.pack")
+    store = StreamingParameterStore(pack.path, {"env_w": "w"}, budget_bytes=tensor.nbytes)
+    try:
+        native = store._native_store
+        assert native is not None
+        with pytest.raises(BufferError):
+            native.read_into("w", bytearray(1))
+        output = torch.empty_like(tensor)
+        native.read_into("w", output.view(torch.uint8).numpy())
+        torch.testing.assert_close(output, tensor)
+    finally:
+        store.close()

@@ -10,6 +10,7 @@ import logging
 import math
 import time
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -18,12 +19,14 @@ from tensortorrent.compile.artifacts import PortableArtifact, SpecializedArtifac
 from tensortorrent.compile.regions import RegionBinding, RegionProgram
 from tensortorrent.compile.specialize import specialize_for_machine
 from tensortorrent.config import CompileConfig
+from tensortorrent.errors import MemoryCapacityError, RuntimePlanError, SpecializationError
 from tensortorrent.ir.resource_graph import ResourceGraph
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from tensortorrent.runtime.schedule import ExecutableSchedule
+    from tensortorrent.runtime.tensor_store import ParameterStore
 
 # Prefer CPU on near-ties: avoids PCIe jitter and transfer-dominated noise.
 CPU_BASELINE_HYSTERESIS = 1.02
@@ -174,12 +177,13 @@ def time_executor(
     schedule: ExecutableSchedule | None = None,
     machine: ResourceGraph | None = None,
     config: CompileConfig | None = None,
+    parameter_store: ParameterStore | None = None,
 ) -> float:
     """Median synchronized wall time for one executor candidate."""
     from tensortorrent.runtime.graph_executor import GraphExecutor
     from tensortorrent.runtime.tensor_store import ResidentParameterStore
 
-    store = ResidentParameterStore(program.state_tensors())
+    store = parameter_store if parameter_store is not None else ResidentParameterStore(program.state_tensors())
     executor: GraphExecutor | None = None
     try:
         executor = GraphExecutor(
@@ -218,7 +222,62 @@ def time_executor(
     finally:
         if executor is not None:
             executor.close()
+        if parameter_store is None:
+            store.close()
+
+
+def measure_prefetch(
+    program: RegionProgram,
+    portable: PortableArtifact,
+    bindings: dict[str, RegionBinding],
+    example_inputs: list[Any],
+    *,
+    schedules: dict[int, ExecutableSchedule],
+    config: CompileConfig,
+    machine: ResourceGraph,
+    artifact_dir: Path | None,
+) -> dict[int, float]:
+    """Time feasible depths against the same weights, leaving the program intact."""
+    from tensortorrent.runtime.provisioning import build_parameter_store, schedule_needs_host_pin
+
+    measured: dict[int, float] = {}
+    last_error: Exception | None = None
+    store = build_parameter_store(
+        program,
+        portable,
+        config,
+        machine=machine,
+        release_state=False,
+        artifact_dir=artifact_dir,
+        pin_memory=any(schedule_needs_host_pin(schedule) for schedule in schedules.values()),
+    )
+    try:
+        for depth, schedule in schedules.items():
+            try:
+                seconds = time_executor(
+                    program,
+                    bindings,
+                    example_inputs,
+                    workers=1,
+                    intraop_threads=0,
+                    iters=config.region_measure_iters,
+                    prefetch_distance=depth,
+                    schedule=schedule,
+                    machine=machine,
+                    config=config,
+                    parameter_store=store,
+                )
+                if not math.isfinite(seconds) or seconds <= 0:
+                    raise RuntimePlanError(f"Invalid executor timing {seconds}")
+                measured[depth] = seconds
+            except (MemoryCapacityError, RuntimePlanError, torch.cuda.OutOfMemoryError) as exc:
+                logger.warning("Prefetch timing failed for depth %s: %s", depth, exc)
+                last_error = exc
+    finally:
         store.close()
+    if not measured:
+        raise SpecializationError("No prefetch candidate completed a forward") from last_error
+    return measured
 
 
 def _schedule_needs_streaming_store(schedule: Any) -> bool:

@@ -235,3 +235,20 @@ def test_live_available_host_budget_skips_resident_base() -> None:
         machine=None,
     )
     assert ledger.budgets.host_bytes == raw.host_bytes
+
+
+def test_streaming_window_leaves_host_reserve() -> None:
+    from tensortorrent.compile.fit import streaming_region_budget
+    from tensortorrent.config import CompileConfig
+    from tensortorrent.runtime.capacity import build_module_capacity_ledger
+
+    config = CompileConfig(ram_budget_bytes=900 << 20, host_memory_reserve_bytes=256 << 20)
+    program = SimpleNamespace(total_state_bytes=lambda: 9 << 30, max_region_state_bytes=lambda: 256 << 20)
+    plan = SimpleNamespace(predicted_peak_bytes={}, placements=[], prefetch_distance=1)
+    assert streaming_region_budget(config, parameter_bytes=9 << 30) == 322 << 20
+    ledger = build_module_capacity_ledger(
+        program=program, plan=plan, config=config, parameter_store=SimpleNamespace(needs_prefetch=True)
+    )
+    ledger.acquire_or_raise()
+    assert ledger.per_request.host_bytes == 644 << 20
+    ledger.release()
