@@ -36,22 +36,22 @@ def test_device_worker_submit_and_ping() -> None:
         sup.shutdown()
 
 
+def _kill_and_check(sup: DeviceWorkerSupervisor) -> list[str]:
+    # Keep the background collector from restarting the worker before the manual check.
+    with sup._lock:
+        proc = sup._procs["virtual_0"]
+        proc.kill()
+        proc.join(timeout=5)
+        assert not proc.is_alive()
+        return sup.ensure_healthy()
+
+
 def test_device_worker_restarts_after_kill() -> None:
     sup = DeviceWorkerSupervisor(device_ids=["virtual_0"])
     try:
-        before = {s.device_id: s for s in sup.health()}
-        pid = before["virtual_0"].pid
+        pid = sup.health()[0].pid
         assert pid is not None
-        os.kill(pid, signal.SIGKILL)
-        # Wait until the OS reaps the child.
-        deadline = time.time() + 5.0
-        while time.time() < deadline:
-            proc = sup._procs.get("virtual_0")
-            if proc is None or not proc.is_alive():
-                break
-            time.sleep(0.05)
-        restarted = sup.ensure_healthy()
-        assert restarted == ["virtual_0"]
+        assert _kill_and_check(sup) == ["virtual_0"]
         status = {s.device_id: s for s in sup.health()}
         assert status["virtual_0"].alive
         assert status["virtual_0"].restarts >= 1
@@ -89,21 +89,9 @@ def test_device_worker_backpressure_is_bounded() -> None:
 def test_device_worker_restart_budget_is_bounded() -> None:
     sup = DeviceWorkerSupervisor(device_ids=["virtual_0"], max_restarts=1)
     try:
-        first_pid = sup.health()[0].pid
-        assert first_pid is not None
-        os.kill(first_pid, signal.SIGKILL)
-        deadline = time.time() + 5
-        while sup.health()[0].alive and time.time() < deadline:
-            time.sleep(0.01)
-        assert sup.ensure_healthy() == ["virtual_0"]
-        second_pid = sup.health()[0].pid
-        assert second_pid is not None
-        os.kill(second_pid, signal.SIGKILL)
-        deadline = time.time() + 5
-        while sup.health()[0].alive and time.time() < deadline:
-            time.sleep(0.01)
+        assert _kill_and_check(sup) == ["virtual_0"]
         with pytest.raises(RuntimePlanError, match="restart limit"):
-            sup.ensure_healthy()
+            _kill_and_check(sup)
     finally:
         sup.shutdown()
 
