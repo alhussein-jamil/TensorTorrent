@@ -39,7 +39,7 @@ impl ProfileRecord {
         let mut v: Vec<f64> = costs.iter().map(|c| c.latency_s).collect();
         v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let mid = v.len() / 2;
-        Some(if v.len() % 2 == 0 {
+        Some(if v.len().is_multiple_of(2) {
             (v[mid - 1] + v[mid]) / 2.0
         } else {
             v[mid]

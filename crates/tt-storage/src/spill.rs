@@ -237,8 +237,6 @@ pub fn free_space_bytes(path: &Path) -> Option<u64> {
 /// Spilling activations there writes into the very memory spill exists to
 /// relieve; on desktop Linux `/tmp` is usually tmpfs sized at 50% of RAM.
 #[must_use]
-// statfs::f_type is c_long/i64 depending on target; the cast is portability-required.
-#[allow(clippy::unnecessary_cast)]
 pub fn is_ram_backed_fs(path: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -265,9 +263,10 @@ pub fn is_ram_backed_fs(path: &Path) -> bool {
 
 #[cfg(target_os = "linux")]
 fn ram_backed_statfs(st: &libc::statfs) -> bool {
-    const TMPFS_MAGIC: i64 = 0x0102_1994;
-    const RAMFS_MAGIC: i64 = 0x8584_58f6;
-    let ftype = st.f_type as i64;
+    const TMPFS_MAGIC: u32 = 0x0102_1994;
+    const RAMFS_MAGIC: u32 = 0x8584_58f6;
+    // Linux filesystem magic numbers use the low 32 bits of f_type.
+    let ftype = st.f_type as u32;
     ftype == TMPFS_MAGIC || ftype == RAMFS_MAGIC
 }
 

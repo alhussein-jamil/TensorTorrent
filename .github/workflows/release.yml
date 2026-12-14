@@ -27,12 +27,10 @@ jobs:
     steps:
       - name: Resolve tag
         id: resolve
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="${GITHUB_REF_NAME}"
-          fi
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
@@ -73,23 +71,23 @@ jobs:
             target: aarch64
             python: "3.13"
             manylinux: auto
-          - os: macos-14
+          - os: macos-latest
             target: aarch64
             python: "3.10"
             manylinux: "off"
-          - os: macos-14
+          - os: macos-latest
             target: aarch64
             python: "3.11"
             manylinux: "off"
-          - os: macos-14
+          - os: macos-latest
             target: aarch64
             python: "3.12"
             manylinux: "off"
-          - os: macos-14
+          - os: macos-latest
             target: aarch64
             python: "3.13"
             manylinux: "off"
-          - os: macos-13
+          - os: macos-15-intel
             target: x86_64
             python: "3.12"
             manylinux: "off"

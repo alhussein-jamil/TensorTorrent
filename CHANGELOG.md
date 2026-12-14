@@ -2,11 +2,16 @@
 
 ## Unreleased
 
-- Hosts: shared `tensortorrent.platform` classifier (support level, process-worker eligibility, native loader paths). `tools/bootstrap.py` / `tools/native_env.py` load that module without importing torch. Drop unused `read_lscpu_topology` alias, unused budget `proc_version_path`, and the unreachable host-memory total fallback.
-- CPU backend: OS memory/CPU/socket probes go through `host_sys` (procfs on Linux, sysctl on macOS) so Mac no longer falls back to a 128 MiB RAM ceiling.
-- Discovery: host topology and vector ISAs are OS-dispatched (`lscpu`/sysfs vs sysctl). Apple Silicon reports `neon`.
-- Spill: Python mount-table parse covers `/proc/mounts` and BSD `mount`; Rust ram-backed check uses Linux magic or macOS `f_fstypename`.
-- CI: `macos-latest` test + wheel smoke. Release wheels add macOS 3.11.
+## 0.4.0
+
+- Stream weights from a disk-backed pack through RAM to the GPU under explicit memory budgets. The Rust simulator uses a warm read sample from the model pack when available.
+- Compare prefetch schedules on the target accelerator. Disk-backed timing requires `profile_level="full"`. Use `trace_path` on inference compilation to capture an extra forward with operator and transfer timings.
+- Fix stale host copies, staging memory estimates and transfer buffer reuse. Add a CUDA benchmark for measured overlap and latency.
+- Add macOS CPU development support, host-specific resource discovery and spill filesystem checks. Process workers still require Linux.
+- Refresh the README with a runnable streaming example, measured results and a guide to memory limits.
+- Update native dependencies and build tooling. Source builds require Rust 1.95 or newer. The repository pins Rust 1.100.1.
+
+Streaming requires an exportable graph. Initial loading, export and filesystem caching can use additional RAM. Prefetch benefits depend on the workload and hardware.
 
 ## 0.3.4
 

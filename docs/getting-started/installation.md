@@ -51,7 +51,7 @@ tensortorrent validate-hardware --output artifacts/validation_report.json
 
 ## Build from source
 
-Needs `uv`, Maturin, Rust. Toolchain pinned in `rust-toolchain.toml` (**1.85.1** + `rustfmt` / `clippy`).
+Needs `uv`, Maturin, Rust. Toolchain pinned in `rust-toolchain.toml` (**1.100.1** + `rustfmt` / `clippy`).
 
 One command on Linux or macOS (installs missing `uv` / rustup, provisions CPython 3.13, syncs, builds):
 

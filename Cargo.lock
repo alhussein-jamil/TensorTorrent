@@ -172,15 +172,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
-name = "crc32fast"
-version = "1.5.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
-dependencies = [
- "cfg-if",
-]
-
-[[package]]
 name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -193,6 +184,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "crc32fast"
+version = "1.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
+dependencies = [
+ "cfg-if",
 ]
 
 [[package]]
@@ -932,7 +932,7 @@ dependencies = [
 
 [[package]]
 name = "tt-backend-api"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "thiserror",
  "tt-ir",
@@ -940,7 +940,7 @@ dependencies = [
 
 [[package]]
 name = "tt-backend-cpu"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "libc",
  "parking_lot",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "tt-backend-virtual"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "crossbeam-channel",
  "parking_lot",
@@ -963,7 +963,7 @@ dependencies = [
 
 [[package]]
 name = "tt-ir"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "indexmap",
  "proptest",
@@ -974,7 +974,7 @@ dependencies = [
 
 [[package]]
 name = "tt-memory"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "parking_lot",
  "serde",
@@ -984,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "tt-planner"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "rayon",
  "serde",
@@ -994,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "tt-python"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "indexmap",
  "parking_lot",
@@ -1013,7 +1013,7 @@ dependencies = [
 
 [[package]]
 name = "tt-runtime"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "criterion",
  "crossbeam-channel",
@@ -1033,7 +1033,7 @@ dependencies = [
 
 [[package]]
 name = "tt-storage"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "crc32fast",
  "criterion",

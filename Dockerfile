@@ -4,15 +4,14 @@
 # Base images are pinned to immutable digests for supply-chain integrity.
 # Dependabot will open PRs to update them weekly.
 # Override at build time:
-#   docker build --build-arg RUST_IMAGE=rust:1.86-bookworm ...
+#   docker build --build-arg RUST_IMAGE=rust:1.100.1-bookworm ...
 
-ARG RUST_VERSION=1.85
 ARG PYTHON_VERSION=3.11
 ARG UV_VERSION=0.11.21
 ARG MATURIN_VERSION=1.14.1
 
 # Allow digest overrides at build time while keeping pinned defaults.
-ARG RUST_IMAGE=rust:1.85-bookworm@sha256:e51d0265072d2d9d5d320f6a44dde6b9ef13653b035098febd68cce8fa7c0bc4
+ARG RUST_IMAGE=rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
 ARG PYTHON_IMAGE=python:3.11-slim-bookworm@sha256:b18992999dbe963a45a8a4da40ac2b1975be1a776d939d098c647482bcad5cba
 
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv-bin
