@@ -5,6 +5,7 @@ Accelerator paths here are *simulated* virtual devices on a GPU-less VM.
 
 from __future__ import annotations
 
+import threading
 import time
 
 import pytest
@@ -117,31 +118,22 @@ def test_backend_event_and_execution_stream_protocols() -> None:
         mock.shutdown()
 
 
-def test_deterministic_async_overlap_wall_clock() -> None:
-    """CPU 120ms + mock transfer 80ms + mock compute 100ms must overlap in wall time."""
-    cpu_delay = 0.120
-    xfer_delay = 0.080
-    compute_delay = 0.100
-    sequential = cpu_delay + xfer_delay + compute_delay
+def test_host_compute_overlaps_mock_transfer() -> None:
+    """Both workers must reach the barrier before either can finish."""
     host = HostExecutionStream("cpu")
-    mock = MockExecutionStream("mock_accel_0", compute_delay_s=compute_delay, transfer_delay_s=xfer_delay)
+    mock = MockExecutionStream("mock_accel_0", compute_delay_s=0, transfer_delay_s=0)
+    running = threading.Barrier(3, timeout=10)
     try:
-        t0 = time.perf_counter()
-        cpu_fut = host.submit_compute(lambda: time.sleep(cpu_delay) or "cpu")
-        xfer_fut = mock.submit_transfer(lambda: "xfer")
+        cpu = host.submit_compute(running.wait)
+        transfer = mock.submit_transfer(running.wait)
         event = mock.record_event("record::overlap")
-        # Independent CPU work continues while transfer is active.
-        assert event.is_complete() is False
-        cpu_fut.result()
+        assert not event.is_complete()
+        participant = running.wait()
         mock.wait_event(event)
-        compute_fut = mock.submit_compute(lambda: "compute")
-        compute_fut.result()
-        wall = time.perf_counter() - t0
-        assert xfer_fut.result() == "xfer"
-        # Must beat sequential by a clear margin (prove real overlap, not event bookkeeping).
-        assert wall < sequential - 0.05, f"wall={wall:.3f}s sequential={sequential:.3f}s (no overlap)"
-        assert wall >= max(cpu_delay, xfer_delay + compute_delay) - 0.02
+        assert {cpu.result(), transfer.result(), participant} == {0, 1, 2}
+        assert mock.submit_compute(lambda: transfer.done()).result()
     finally:
+        running.abort()
         host.shutdown()
         mock.shutdown()
 
@@ -160,7 +152,7 @@ def test_require_waits_for_incomplete_ready_event() -> None:
         event.record()
         done.append(True)
 
-    thr = __import__("threading").Thread(target=_finish)
+    thr = threading.Thread(target=_finish)
     thr.start()
     t0 = time.perf_counter()
     copy = store.require("t", "mock_accel_0")
